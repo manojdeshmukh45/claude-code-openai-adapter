@@ -200,6 +200,32 @@ class NarrativeToolCallFallback(unittest.TestCase):
         msg, fin = A.to_message("The function (not a real call) returns success.", True, self.NAMES)
         self.assertEqual(fin, "stop")
 
+    def test_anthropic_native_tool_use_array(self):
+        # real failure from ARTEX: the model replied with Anthropic's own tool_use block
+        # shape (a bare JSON array) instead of OpenAI's {"tool_calls": [...]}
+        out = ('[{"type":"tool_use","id":"toolu_01","name":"get_worker_trace",'
+               '"input":{"intent_id":111,"step_ids":[732,740,743,746]}}]')
+        msg, fin = A.to_message(out, True, ["get_worker_trace"])
+        self.assertEqual(fin, "tool_calls")
+        fn = msg["tool_calls"][0]["function"]
+        self.assertEqual(fn["name"], "get_worker_trace")
+        self.assertEqual(json.loads(fn["arguments"]), {"intent_id": 111, "step_ids": [732, 740, 743, 746]})
+
+    def test_anthropic_native_wrapped_in_content(self):
+        out = '{"content":[{"type":"text","text":"checking"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}'
+        msg, _ = A.to_message(out, True, ["Bash"])
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "Bash")
+
+    def test_anthropic_native_unknown_tool_ignored(self):
+        msg, fin = A.to_message('[{"type":"tool_use","name":"rm_rf","input":{}}]', True, ["Bash"])
+        self.assertEqual(fin, "stop")
+
+    def test_plain_json_array_without_tool_use_blocks_stays_text(self):
+        out = '{"content": "just a plain list [1,2,3] mentioned in text"}'
+        msg, fin = A.to_message(out, True, ["Bash"])
+        self.assertEqual(fin, "stop")
+        self.assertEqual(msg["content"], "just a plain list [1,2,3] mentioned in text")
+
     def test_no_tools_declared_means_no_narrative_match(self):
         # without an allowed-list, ordinary prose must not be mistaken for a tool call
         out = "Scope confirmed {ready: true} for the assessment."

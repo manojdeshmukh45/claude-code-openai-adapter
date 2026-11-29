@@ -331,13 +331,34 @@ def parse_narrative_calls(text, allowed=None):
     return calls
 
 
+def anthropic_native_calls(j, allowed=None):
+    """j may be the parsed JSON of an Anthropic-native reply: either a bare list of
+    content blocks, or {"content": [...]}, with {"type": "tool_use", "name", "input"}
+    blocks instead of OpenAI's {"tool_calls": [{"name", "arguments"}]}. Returns a list
+    of {"name", "arguments"} dicts, or []."""
+    blocks = j if isinstance(j, list) else (j.get("content") if isinstance(j, dict) else None)
+    if not isinstance(blocks, list):
+        return []
+    calls = []
+    for b in blocks:
+        if not (isinstance(b, dict) and b.get("type") == "tool_use" and "name" in b):
+            continue
+        if allowed is not None and b["name"] not in allowed:
+            continue
+        calls.append({"name": b["name"], "arguments": b.get("input", {})})
+    return calls
+
+
 def to_message(out, has_tools, tool_names=None):
     """Convert the raw model text into an OpenAI message + finish_reason."""
     msg, finish = {"role": "assistant", "content": out}, "stop"
     if has_tools:
+        allowed = set(tool_names) if tool_names else None
         j = extract_json(out)
+        native_calls = anthropic_native_calls(j, allowed) if j is not None else []
+        if native_calls:
+            j = {"tool_calls": native_calls}
         if not (isinstance(j, dict) and j.get("tool_calls")):
-            allowed = set(tool_names) if tool_names else None
             xml_calls = parse_invokes(out, allowed)
             if xml_calls:
                 j = {"tool_calls": xml_calls}
