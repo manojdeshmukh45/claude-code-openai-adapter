@@ -156,12 +156,43 @@ class NarrativeToolCallFallback(unittest.TestCase):
         self.assertEqual(fin, "tool_calls")
         self.assertEqual(msg["tool_calls"][0]["function"]["name"], "Bash")
 
+    def test_function_call_style_bash(self):
+        # real failure from task #7: Bash(JSON) instead of Bash args={JSON}
+        out = 'Bash({"command":"curl -sk https://api.x.com","timeout_ms":30000})'
+        msg, fin = A.to_message(out, True, self.NAMES)
+        self.assertEqual(fin, "tool_calls")
+        fn = msg["tool_calls"][0]["function"]
+        self.assertEqual(fn["name"], "Bash")
+        self.assertEqual(json.loads(fn["arguments"])["command"], "curl -sk https://api.x.com")
+
+    def test_duplicated_id_token_before_args(self):
+        # real failure: "id=call_a id={...}" (the model wrote id= twice instead of args=)
+        out = '[assistant called tool get_worker_output id=call_a id={"intent_id": 112}]'
+        msg, _ = A.to_message(out, True, self.NAMES)
+        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args, {"intent_id": 112})
+
     def test_no_tools_declared_means_no_narrative_match(self):
         # without an allowed-list, ordinary prose must not be mistaken for a tool call
         out = "Scope confirmed {ready: true} for the assessment."
         msg, fin = A.to_message(out, False, None)
         self.assertEqual(fin, "stop")
         self.assertEqual(msg["content"], out)
+
+
+class RecordFactNudge(unittest.TestCase):
+    def test_nudge_added_when_record_tools_declared(self):
+        tools = [{"type": "function", "function": {"name": "record_fact", "description": "x", "parameters": {}}}]
+        system, _ = A.build_prompt([{"role": "user", "content": "hi"}], tools)
+        self.assertIn("must be saved with an explicit call to record_fact", system)
+
+    def test_no_nudge_when_record_tools_absent(self):
+        system, _ = A.build_prompt([{"role": "user", "content": "hi"}], TOOLS)
+        self.assertNotIn("must be saved with an explicit call", system)
+
+    def test_no_nudge_without_tools(self):
+        system, _ = A.build_prompt([{"role": "user", "content": "hi"}], [])
+        self.assertNotIn("must be saved with an explicit call", system)
 
 
 class Prompt(unittest.TestCase):

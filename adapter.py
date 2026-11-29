@@ -133,9 +133,16 @@ def build_prompt(messages, tools):
     sysmsg = "\n\n".join(system)
     if tools:
         defs = [t.get("function", t) for t in tools]
+        names = {d["name"] for d in defs}
         listing = [{"name": d["name"], "description": d.get("description", ""),
                     "parameters": d.get("parameters", {})} for d in defs]
         sysmsg += "\n\n" + TOOL_PROMPT + json.dumps(listing)
+        record_tools = names & {"record_fact", "report_finding"}
+        if record_tools:
+            sysmsg += ("\n\nIMPORTANT: a text summary is NOT saved anywhere. Any observation, "
+                       "conclusion or result you want kept (including \"nothing found\" / negative "
+                       "results) must be saved with an explicit call to %s before you stop or move on, "
+                       "or it is lost." % " or ".join(sorted(record_tools)))
     return sysmsg, "\n\n".join(convo) + "\n\nASSISTANT:"
 
 
@@ -216,8 +223,9 @@ NARRATIVE_RE = re.compile(
     r'(?:\[?\s*(?:assistant called tool|tool_call:)\s*)?'  # optional wrapper/prefix
     r'([A-Za-z_][A-Za-z0-9_]{1,40})'                           # tool name
     r'(?:[^\x00-\x7f]{1,10})?'                                # optional garbled chars, e.g. a stray "執行"
-    r'\s*(?:id=\S+)?'                                         # optional id=call_xxx
+    r'(?:\s*id=[^\s{]*)*'                                     # zero or more "id=call_xxx" tokens (seen duplicated)
     r'\s*(?:args\s*=\s*)?'                                   # optional "args="
+    r'\(?\s*'                                                 # optional "(" (function-call style: Bash({...}))
     r'(\{)',                                                  # the JSON object itself starts here
     re.S)
 
