@@ -115,6 +115,55 @@ class TokenStore(unittest.TestCase):
         self.assertEqual(A.current_token(), "")
 
 
+class NarrativeToolCallFallback(unittest.TestCase):
+    """Real failures recovered from a live run against volthq.org (task #6): the model
+    described its tool call in prose instead of emitting JSON or <invoke> blocks."""
+    NAMES = ["Bash", "Skill", "WebFetch", "list_assets", "get_worker_output"]
+
+    def test_garbled_suffix_before_id_and_args(self):
+        out = 'Bash\u57f7\u884c id=call_bb3 args={"command": "echo hi"}'
+        msg, fin = A.to_message(out, True, self.NAMES)
+        self.assertEqual(fin, "tool_calls")
+        fn = msg["tool_calls"][0]["function"]
+        self.assertEqual(fn["name"], "Bash")
+        self.assertEqual(json.loads(fn["arguments"]), {"command": "echo hi"})
+
+    def test_bracketed_assistant_called_tool(self):
+        out = '[assistant called tool list_assets id=call_1 args={"dsl":"domain=x.com","limit":20}]'
+        msg, _ = A.to_message(out, True, self.NAMES)
+        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args, {"dsl": "domain=x.com", "limit": 20})
+
+    def test_tool_call_prefix_with_no_args_keyword(self):
+        out = 'Let me check.\n\n[tool_call: WebFetch {"url": "https://x.com", "extract": true}]'
+        msg, _ = A.to_message(out, True, self.NAMES)
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "WebFetch")
+
+    def test_quoted_braces_inside_json_do_not_break_balancing(self):
+        out = 'Skill id=call_1 args={"name": "x", "args": "look for {curly} in forms"}'
+        msg, _ = A.to_message(out, True, self.NAMES)
+        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args["args"], "look for {curly} in forms")
+
+    def test_unknown_tool_name_is_ignored(self):
+        out = 'DeleteDatabase id=call_1 args={"confirm": true}'
+        msg, fin = A.to_message(out, True, self.NAMES)
+        self.assertEqual(fin, "stop")
+
+    def test_json_and_xml_still_take_priority(self):
+        # plain JSON should never fall through to the narrative parser
+        msg, fin = A.to_message('{"tool_calls":[{"name":"Bash","arguments":{"command":"ls"}}]}', True, self.NAMES)
+        self.assertEqual(fin, "tool_calls")
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "Bash")
+
+    def test_no_tools_declared_means_no_narrative_match(self):
+        # without an allowed-list, ordinary prose must not be mistaken for a tool call
+        out = "Scope confirmed {ready: true} for the assessment."
+        msg, fin = A.to_message(out, False, None)
+        self.assertEqual(fin, "stop")
+        self.assertEqual(msg["content"], out)
+
+
 class Prompt(unittest.TestCase):
     def test_roles_and_tools(self):
         msgs = [{"role": "system", "content": "be brief"},

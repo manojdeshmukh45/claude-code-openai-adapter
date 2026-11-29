@@ -212,15 +212,77 @@ def parse_invokes(text, allowed=None):
     return calls
 
 
+NARRATIVE_RE = re.compile(
+    r'(?:\[?\s*(?:assistant called tool|tool_call:)\s*)?'  # optional wrapper/prefix
+    r'([A-Za-z_][A-Za-z0-9_]{1,40})'                           # tool name
+    r'(?:[^\x00-\x7f]{1,10})?'                                # optional garbled chars, e.g. a stray "執行"
+    r'\s*(?:id=\S+)?'                                         # optional id=call_xxx
+    r'\s*(?:args\s*=\s*)?'                                   # optional "args="
+    r'(\{)',                                                  # the JSON object itself starts here
+    re.S)
+
+
+def find_balanced_json(s, start):
+    """s[start] must be '{'. Return the substring up to its matching '}' (respecting
+    quoted strings), or None if the object is truncated/unbalanced."""
+    depth, in_str, esc = 0, False, False
+    for i in range(start, len(s)):
+        ch = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return s[start:i + 1]
+    return None
+
+
+def parse_narrative_calls(text, allowed=None):
+    """Some replies describe a tool call in prose instead of JSON or <invoke>, e.g.
+    'Bash\u57f7\u884c id=call_x args={...}', '[assistant called tool X id=call_1 args={...}]',
+    or '[tool_call: X {...}]'. Recover these as tool_calls. Only names in `allowed` (if given) match."""
+    calls = []
+    for m in NARRATIVE_RE.finditer(text):
+        name = m.group(1)
+        if allowed is not None and name not in allowed:
+            continue
+        brace_start = m.end() - 1
+        blob = find_balanced_json(text, brace_start)
+        if blob is None:
+            blob = repair_json(text[brace_start:])
+        if not blob:
+            continue
+        try:
+            args = json.loads(blob)
+        except Exception:
+            continue
+        calls.append({"name": name, "arguments": args})
+    return calls
+
+
 def to_message(out, has_tools, tool_names=None):
     """Convert the raw model text into an OpenAI message + finish_reason."""
     msg, finish = {"role": "assistant", "content": out}, "stop"
     if has_tools:
         j = extract_json(out)
         if not (isinstance(j, dict) and j.get("tool_calls")):
-            xml_calls = parse_invokes(out, set(tool_names) if tool_names else None)
+            allowed = set(tool_names) if tool_names else None
+            xml_calls = parse_invokes(out, allowed)
             if xml_calls:
                 j = {"tool_calls": xml_calls}
+            else:
+                narrative_calls = parse_narrative_calls(out, allowed)
+                if narrative_calls:
+                    j = {"tool_calls": narrative_calls}
         if isinstance(j, dict) and j.get("tool_calls"):
             msg = {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "call_" + uuid.uuid4().hex[:16], "type": "function",
@@ -295,6 +357,7 @@ class Handler(BaseHTTPRequestHandler):
             sysmsg, prompt = build_prompt(req.get("messages", []), tools)
             out, usage = run_claude(sysmsg, prompt, model)
         except Exception as e:  # noqa: BLE001
+            sys.stderr.write("[%s] upstream error: %s\n" % (time.strftime("%H:%M:%S"), str(e)[:400]))
             return self._json(502, {"error": {"message": str(e), "type": "upstream_error"}})
         if CFG["log_calls"]:
             with open(CFG["log_calls"], "a") as f:
