@@ -254,6 +254,60 @@ def find_balanced_json(s, start):
     return None
 
 
+FUNCCALL_RE = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]{1,40})\(([^{}()]*)\)')
+
+
+def parse_kwargs(argstr):
+    """Parse 'a=1, b="x", c=true' (Python-kwarg style, no surrounding braces) into a dict.
+    Values are decoded as JSON where possible (numbers/bool/null/quoted strings), else kept
+    as the raw trimmed text."""
+    args, cur, in_str, esc = {}, "", False, False
+    parts = []
+    for ch in argstr:
+        if in_str:
+            cur += ch
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            cur += ch
+        elif ch == ",":
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur)
+    for part in parts:
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k, v = k.strip(), v.strip()
+        try:
+            args[k] = json.loads(v)
+        except Exception:
+            args[k] = v.strip("'\"")
+    return args
+
+
+def parse_funccall_kwargs(text, allowed=None):
+    """'ToolName(a=1, b="x")' with no JSON object at all (seen as 'TOOL CALL: name(...)').
+    Only matches a declared tool name, and only args with no nested braces/parens, so this
+    never collides with the JSON ('(' + '{...}') or narrative-brace fallbacks above."""
+    calls = []
+    for m in FUNCCALL_RE.finditer(text):
+        name = m.group(1)
+        if allowed is not None and name not in allowed:
+            continue
+        calls.append({"name": name, "arguments": parse_kwargs(m.group(2))})
+    return calls
+
+
 def parse_narrative_calls(text, allowed=None):
     """Some replies describe a tool call in prose instead of JSON or <invoke>, e.g.
     'Bash\u57f7\u884c id=call_x args={...}', '[assistant called tool X id=call_1 args={...}]',
@@ -289,6 +343,8 @@ def to_message(out, has_tools, tool_names=None):
                 j = {"tool_calls": xml_calls}
             else:
                 narrative_calls = parse_narrative_calls(out, allowed)
+                if not narrative_calls:
+                    narrative_calls = parse_funccall_kwargs(out, allowed)
                 if narrative_calls:
                     j = {"tool_calls": narrative_calls}
         if isinstance(j, dict) and j.get("tool_calls"):

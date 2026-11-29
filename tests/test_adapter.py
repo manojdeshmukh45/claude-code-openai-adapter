@@ -172,6 +172,34 @@ class NarrativeToolCallFallback(unittest.TestCase):
         args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
         self.assertEqual(args, {"intent_id": 112})
 
+    def test_funccall_kwargs_no_json_at_all(self):
+        # real failure from task #7, seen AFTER the first round of fixes:
+        # 'TOOL CALL: get_worker_output(intent_id=112)' -- Python-kwarg style, no braces
+        out = "TOOL CALL: get_worker_output(intent_id=112)"
+        msg, fin = A.to_message(out, True, self.NAMES)
+        self.assertEqual(fin, "tool_calls")
+        fn = msg["tool_calls"][0]["function"]
+        self.assertEqual(fn["name"], "get_worker_output")
+        self.assertEqual(json.loads(fn["arguments"]), {"intent_id": 112})
+
+    def test_funccall_kwargs_mixed_types(self):
+        out = 'TOOL CALL: Bash(command="echo hi", timeout_ms=5000, verbose=true)'
+        msg, _ = A.to_message(out, True, self.NAMES)
+        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args, {"command": "echo hi", "timeout_ms": 5000, "verbose": True})
+
+    def test_funccall_does_not_shadow_json_style(self):
+        # Bash({...}) must still be caught by the brace-based fallback, not double-matched
+        out = 'Bash({"command":"ls","timeout_ms":30000})'
+        msg, _ = A.to_message(out, True, self.NAMES)
+        self.assertEqual(len(msg["tool_calls"]), 1)
+        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args, {"command": "ls", "timeout_ms": 30000})
+
+    def test_funccall_unknown_name_ignored(self):
+        msg, fin = A.to_message("The function (not a real call) returns success.", True, self.NAMES)
+        self.assertEqual(fin, "stop")
+
     def test_no_tools_declared_means_no_narrative_match(self):
         # without an allowed-list, ordinary prose must not be mistaken for a tool call
         out = "Scope confirmed {ready: true} for the assessment."
